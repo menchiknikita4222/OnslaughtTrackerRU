@@ -6,6 +6,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.jsoup.Jsoup
+import org.json.JSONObject
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.geometry.Offset
+import kotlin.math.roundToInt
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -117,7 +125,7 @@ fun TrackerApp() {
         primary = RubyBright, secondary = Gold, background = Bg, surface = Panel,
         onBackground = White, onSurface = White
     )) {
-        profile?.let { p -> AlertDialog(onDismissRequest = { profile = null }, title = { Text(p.name) }, text = { Column { Text(seasonNames[season].orEmpty()); Text("Клан: ${p.clan.ifEmpty { "—" }}"); Text("Ранг: ${p.rank}"); Text("Место: ${p.position}"); Text("Очки: ${p.points}"); Text("Бои: ${p.battles}"); Text("За день: ${p.delta ?: "Нет данных"}") } }, confirmButton = { TextButton(onClick = { selectedPlayer = p.name; profile = null; selectedTab = "Сезоны" }) { Text("Сравнить сезоны") } }, dismissButton = { TextButton(onClick = { profile = null }) { Text("Закрыть") } }) }
+        profile?.let { p -> AlertDialog(onDismissRequest = { profile = null }, title = { Text(p.name) }, text = { Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())) { Text(seasonNames[season].orEmpty()); Text("Клан: ${p.clan.ifEmpty { "—" }}"); Text("Ранг: ${p.rank}"); Text("Место: ${p.position}"); Text("Очки: ${p.points}"); Text("Бои: ${p.battles}"); Text("За день: ${p.delta ?: "Нет данных"}"); PlayerHistory(p.accountId, season) } }, confirmButton = { TextButton(onClick = { selectedPlayer = p.name; profile = null; selectedTab = "Сезоны" }) { Text("Сравнить сезоны") } }, dismissButton = { TextButton(onClick = { profile = null }) { Text("Закрыть") } }) }
         Scaffold(
             containerColor = Bg,
             bottomBar = {
@@ -427,4 +435,86 @@ private fun PlayerRow(position: Int, player: Player, onClick: () -> Unit) {
 @Composable
 private fun IconButton(onClick: () -> Unit, content: @Composable () -> Unit) {
     androidx.compose.material3.IconButton(onClick = onClick, content = content)
+}
+
+private data class HistoryPoint(val date: String, val value: Int)
+private data class PlayerHistoryData(val points: List<HistoryPoint>, val battles: List<HistoryPoint>)
+
+private suspend fun fetchHistory(id: String, season: String): PlayerHistoryData = withContext(Dispatchers.IO) {
+    require(id.isNotBlank()) { "Нет идентификатора игрока" }
+    val url = Uri.parse("https://thisboost.com/dashboard/stats/players").buildUpon()
+        .appendPath(id).appendPath("onslaught").appendQueryParameter("season_id", season).build()
+    val doc = Jsoup.connect(url.toString()).userAgent("OnslaughtTrackerRU/0.4").timeout(15000).get()
+    val series = doc.select("script[data-clan-mobile-series-data]").map { JSONObject(it.data()) }
+    fun read(title: String): List<HistoryPoint> {
+        val arr = series.firstOrNull { it.optString("title") == title }?.optJSONArray("points") ?: return emptyList()
+        return (0 until arr.length()).map { i -> arr.getJSONObject(i).let { HistoryPoint(it.getString("time"), it.getInt("value")) } }
+    }
+    PlayerHistoryData(read("Очки по дням"), read("Бои по дням"))
+}
+
+@Composable
+private fun PlayerHistory(id: String, season: String) {
+    var data by remember(id, season) { mutableStateOf<PlayerHistoryData?>(null) }
+    var error by remember(id, season) { mutableStateOf("") }
+    var retry by remember(id, season) { mutableStateOf(0) }
+    var period by remember { mutableStateOf(0) }
+    var daily by remember { mutableStateOf(true) }
+    LaunchedEffect(id, season, retry) {
+        error = ""
+        try { data = fetchHistory(id, season) }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { error = e.message ?: "Не удалось загрузить историю" }
+    }
+    Spacer(Modifier.height(12.dp))
+    Text("Динамика сезона", fontWeight = FontWeight.Bold, color = Gold)
+    if (error.isNotEmpty()) {
+        Text(error, color = RubyBright)
+        TextButton(onClick = { retry++ }) { Text("Повторить") }
+    } else if (data == null) {
+        CircularProgressIndicator(Modifier.size(24.dp))
+    } else {
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            listOf(7, 14, 30, 0).forEach { n ->
+                TextButton(onClick = { period = n }, contentPadding = PaddingValues(3.dp)) {
+                    Text(if (n == 0) "Сезон" else n.toString(), color = if (period == n) Gold else Muted)
+                }
+            }
+        }
+        fun slice(values: List<HistoryPoint>) = if (period == 0) values else values.takeLast(period)
+        val d = data!!
+        HistoryChart("Очки рейтинга", slice(d.points), Gold)
+        TextButton(onClick = { daily = !daily }) { Text(if (daily) "Бои за день • переключить" else "Всего боёв • переключить") }
+        val battles = if (daily) d.battles.zipWithNext { a, b -> HistoryPoint(b.date, b.value - a.value) } else d.battles
+        HistoryChart(if (daily) "Бои за день" else "Всего боёв", slice(battles), Green)
+        Text("Источник: ThisBoost", color = Muted, fontSize = 11.sp)
+    }
+}
+
+@Composable
+private fun HistoryChart(title: String, values: List<HistoryPoint>, color: Color) {
+    Text(title, fontWeight = FontWeight.SemiBold)
+    if (values.isEmpty()) { Text("Нет исторических данных", color = Muted); return }
+    var selected by remember(values) { mutableStateOf(values.lastIndex) }
+    val point = values[selected]
+    Text("${point.date}: ${point.value}", color = color)
+    val low = values.minOf { it.value }
+    val high = values.maxOf { it.value }
+    Text("Макс. $high", fontSize = 10.sp, color = Muted)
+    Canvas(Modifier.fillMaxWidth().height(100.dp).pointerInput(values) {
+        detectTapGestures { p -> selected = (p.x / size.width.coerceAtLeast(1) * values.lastIndex).roundToInt().coerceIn(0, values.lastIndex) }
+    }) {
+        fun xy(i: Int): Offset = Offset(
+            if (values.size == 1) size.width / 2 else size.width * i / values.lastIndex,
+            size.height - 5f - (size.height - 10f) * (values[i].value - low) / (high - low).coerceAtLeast(1)
+        )
+        for (i in 1..values.lastIndex) drawLine(color, xy(i - 1), xy(i), strokeWidth = 3f)
+        drawCircle(color, radius = 5f, center = xy(selected))
+    }
+    Text("Мин. $low", fontSize = 10.sp, color = Muted)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(values.first().date, fontSize = 10.sp, color = Muted)
+        Text(values.last().date, fontSize = 10.sp, color = Muted)
+    }
+    Spacer(Modifier.height(8.dp))
 }
