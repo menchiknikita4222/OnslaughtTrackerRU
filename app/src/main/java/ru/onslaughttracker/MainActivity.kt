@@ -1,6 +1,11 @@
 package ru.onslaughttracker
 
 import android.os.Bundle
+import android.net.Uri
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import org.jsoup.Jsoup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -35,23 +40,31 @@ private val Muted = Color(0xFF9B9296)
 private val White = Color(0xFFF2ECE8)
 private val Green = Color(0xFF72C58B)
 
-data class Player(val name: String, val clan: String, val battles: Int, val points: Int, val delta: Int)
+data class Player(val name: String, val clan: String, val battles: Int, val points: Int, val delta: Int, val position: Int = 0, val rank: String = "")
 data class SeasonStat(val season: String, val place: Int, val points: Int, val battles: Int, val peakPlace: Int)
 
-private val demoPlayers = listOf(
-    Player("Therapistdog", "IPCG", 382, 4759, 0),
-    Player("TpmpmpPWNZ", "2PEPE", 267, 4752, 0),
-    Player("nerec", "ICMTM", 396, 4738, 0),
-    Player("Kg_impery", "--KZ-", 352, 4725, 0),
-    Player("ACIDLOVE", "P_BY", 437, 4712, 0),
-    Player("_w1rq_", "CYS-L", 289, 4658, 0),
-    Player("avemersik", "CYS-L", 418, 4630, 0),
-    Player("Iiefly", "P_BY", 746, 4625, 0),
-    Player("IReyka", "ALFA-", 283, 4533, 0),
-    Player("Broke_Boy", "CYS-L", 476, 4525, 0),
-    Player("meIlstroy", "AMCT", 256, 4507, 73),
-    Player("Dreamer", "ALTER", 536, 4352, 280)
-)
+private data class RankingPage(val players: List<Player>, val lastPage: Int)
+private suspend fun fetchRanking(season: String, query: String, page: Int): RankingPage = withContext(Dispatchers.IO) {
+    val url = Uri.parse("https://thisboost.com/dashboard/stats/onslaught").buildUpon()
+        .appendQueryParameter("season_id", season).appendQueryParameter("q", query)
+        .appendQueryParameter("search_in", "all").appendQueryParameter("page", page.toString()).build()
+    val doc = Jsoup.connect(url.toString()).userAgent("OnslaughtTrackerRU/0.3").timeout(15000).get()
+    fun number(value: String) = value.filter { it.isDigit() }.toIntOrNull()
+    val rows = doc.select("tr[data-leaderboard-player-row]")
+    check(doc.selectFirst("form[data-leaderboard-search-form]") != null) { "Не удалось распознать страницу рейтинга" }
+    val players = rows.mapNotNull { row ->
+        val cells = row.select("td")
+        if (cells.size < 5) return@mapNotNull null
+        val links = cells[2].select("a")
+        val name = links.firstOrNull()?.text() ?: return@mapNotNull null
+        val position = number(cells[1].text()) ?: return@mapNotNull null
+        val battles = number(cells[3].text()) ?: return@mapNotNull null
+        val points = number(cells[4].selectFirst("div")?.text().orEmpty()) ?: return@mapNotNull null
+        Player(name, links.getOrNull(1)?.text()?.trim('[', ']') ?: "", battles, points, 0, position, cells[0].selectFirst("img")?.attr("alt").orEmpty())
+    }
+    check(rows.isEmpty() || players.isNotEmpty()) { "Формат таблицы изменился" }
+    RankingPage(players, doc.selectFirst("input[data-leaderboard-pagination-jump-input]")?.attr("max")?.toIntOrNull() ?: 1)
+}
 
 private val demoHistory = listOf(
     SeasonStat("Сезон 2026/3", 846, 4210, 312, 711),
@@ -76,9 +89,27 @@ fun TrackerApp() {
     var compareFrom by remember { mutableStateOf("Сезон 2026/2") }
     var compareTo by remember { mutableStateOf("Сезон 2026/3") }
 
-    val filtered = demoPlayers.filter {
-        it.name.contains(query, ignoreCase = true) || it.clan.contains(query, ignoreCase = true)
+    var season by remember { mutableStateOf("4") }
+    var page by remember { mutableIntStateOf(1) }
+    var lastPage by remember { mutableIntStateOf(1) }
+    var players by remember { mutableStateOf(emptyList<Player>()) }
+    var loading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf("") }
+    var retry by remember { mutableIntStateOf(0) }
+    LaunchedEffect(season, query, page, retry) {
+        loading = true
+        error = ""
+        players = emptyList()
+        delay(700)
+        try {
+            val result = fetchRanking(season, query, page)
+            players = result.players
+            lastPage = result.lastPage
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { error = e.message ?: "Ошибка загрузки" }
+        finally { loading = false }
     }
+    val filtered = players.filter { selectedRank == "Все ранги" || it.rank.startsWith(selectedRank) }
 
     MaterialTheme(colorScheme = darkColorScheme(
         primary = RubyBright, secondary = Gold, background = Bg, surface = Panel,
@@ -121,14 +152,15 @@ fun TrackerApp() {
                 )
                 "Игроки" -> PlayerSearchScreen(
                     modifier = Modifier.padding(padding),
-                    query = query, onQuery = { query = it },
-                    onChoose = { selectedPlayer = it; selectedTab = "Сезоны" }
+                    query = query, onQuery = { query = it; page = 1 },
+                    onChoose = { selectedPlayer = it; selectedTab = "Сезоны" }, players = players, loading = loading, error = error
                 )
                 else -> RankingScreen(
                     modifier = Modifier.padding(padding),
-                    query = query, onQuery = { query = it },
+                    query = query, onQuery = { query = it; page = 1 },
                     selectedRank = selectedRank, onRank = { selectedRank = it },
-                    players = filtered
+                    players = filtered, season = season, onSeason = { season = it; page = 1 },
+                    page = page, lastPage = lastPage, onPage = { page = it }, loading = loading, error = error, onRetry = { retry++ }
                 )
             }
         }
@@ -158,7 +190,9 @@ private fun Header(subtitle: String = "TRACKER  •  RU") {
 @Composable
 private fun RankingScreen(
     modifier: Modifier, query: String, onQuery: (String) -> Unit,
-    selectedRank: String, onRank: (String) -> Unit, players: List<Player>
+    selectedRank: String, onRank: (String) -> Unit, players: List<Player>,
+    season: String, onSeason: (String) -> Unit, page: Int, lastPage: Int, onPage: (Int) -> Unit,
+    loading: Boolean, error: String, onRetry: () -> Unit
 ) {
     LazyColumn(Modifier.fillMaxSize().then(modifier), contentPadding = PaddingValues(bottom = 20.dp)) {
         item { Header() }
@@ -177,7 +211,12 @@ private fun RankingScreen(
                     }
                 }
                 Spacer(Modifier.height(14.dp))
-                StatCard("ПОРОГ ЛЕГЕНДЫ A", "4 014", "Демонстрационное значение")
+                Text("Источник: ThisBoost", color = Muted)
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf("4" to "Ледяной", "2" to "Огненный", "1" to "Спец.").forEach { (id, label) ->
+                        FilterChip(selected = season == id, onClick = { onSeason(id) }, label = { Text(label) })
+                    }
+                }
                 Spacer(Modifier.height(18.dp))
                 SearchField(query, onQuery)
                 Spacer(Modifier.height(12.dp))
@@ -197,7 +236,7 @@ private fun RankingScreen(
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("ТАБЛИЦА ЛИДЕРОВ", color = White, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
                     Spacer(Modifier.weight(1f))
-                    Text("ДЕМО-ДАННЫЕ", color = RubyBright, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                    Text("THISBOOST", color = RubyBright, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                 }
                 Spacer(Modifier.height(8.dp))
                 Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
@@ -208,19 +247,24 @@ private fun RankingScreen(
                 }
             }
         }
-        itemsIndexed(players) { index, player -> PlayerRow(index + 1, player) }
+        itemsIndexed(players) { index, player -> PlayerRow(player.position, player) }
         item {
-            Text(
-                "Показан демонстрационный набор. После интеграции таблица будет загружаться страницами без фиксированного лимита.",
-                color = Muted, fontSize = 11.sp, lineHeight = 16.sp,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
-            )
+            Column(Modifier.padding(16.dp)) {
+                if (loading) CircularProgressIndicator()
+                else if (error.isNotEmpty()) { Text(error, color = RubyBright); Button(onClick = onRetry) { Text("Повторить") } }
+                else if (players.isEmpty()) Text("Нет игроков на этой странице")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { onPage(page - 1) }, enabled = page > 1 && !loading) { Text("Назад") }
+                    Text("$page / $lastPage", modifier = Modifier.weight(1f))
+                    TextButton(onClick = { onPage(page + 1) }, enabled = page < lastPage && !loading) { Text("Далее") }
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun PlayerSearchScreen(modifier: Modifier, query: String, onQuery: (String) -> Unit, onChoose: (String) -> Unit) {
+private fun PlayerSearchScreen(modifier: Modifier, query: String, onQuery: (String) -> Unit, onChoose: (String) -> Unit, players: List<Player>, loading: Boolean, error: String) {
     Column(Modifier.fillMaxSize().then(modifier)) {
         Header("PLAYER SEARCH  •  RU")
         Column(Modifier.padding(16.dp)) {
@@ -229,7 +273,10 @@ private fun PlayerSearchScreen(modifier: Modifier, query: String, onQuery: (Stri
             Spacer(Modifier.height(14.dp))
             SearchField(query, onQuery)
             Spacer(Modifier.height(12.dp))
-            demoPlayers.filter { it.name.contains(query, true) || it.clan.contains(query, true) }.forEach {
+            if (loading) CircularProgressIndicator()
+            if (error.isNotEmpty()) Text(error, color = RubyBright)
+            LazyColumn { itemsIndexed(players) { _, player ->
+                val it = player
                 Row(
                     Modifier.fillMaxWidth().padding(vertical = 4.dp).background(Panel, RoundedCornerShape(12.dp))
                         .clickable { onChoose(it.name) }.padding(14.dp),
@@ -241,7 +288,7 @@ private fun PlayerSearchScreen(modifier: Modifier, query: String, onQuery: (Stri
                     }
                     Icon(Icons.Default.ChevronRight, null, tint = Gold)
                 }
-            }
+            } }
         }
     }
 }
@@ -259,7 +306,7 @@ private fun SeasonScreen(
         item { Header("SEASON ARCHIVE  •  RU") }
         item {
             Column(Modifier.padding(16.dp)) {
-                Text("ИСТОРИЯ СЕЗОНОВ", color = Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.3.sp)
+                Text("ДЕМО • ИСТОРИЯ СЕЗОНОВ", color = Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.3.sp)
                 Text("Сравнение результатов", color = White, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
                 Spacer(Modifier.height(6.dp))
                 Text("Выбери игрока и два сезона, чтобы увидеть прогресс.", color = Muted, fontSize = 12.sp)
