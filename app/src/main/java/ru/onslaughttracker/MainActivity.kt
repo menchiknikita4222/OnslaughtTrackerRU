@@ -94,19 +94,22 @@ fun TrackerApp() {
     var error by remember { mutableStateOf("") }
     var retry by remember { mutableIntStateOf(0) }
     var profile by remember { mutableStateOf<Player?>(null) }
-    LaunchedEffect(season, query, retry) { page = 1; players = emptyList() }
     LaunchedEffect(season, query, page, retry) {
+        val requestedPage = page
         loading = true
         error = ""
         if (page == 1) players = emptyList()
         delay(700)
         try {
-            val result = fetchRanking(season, query, page)
+            val result = fetchRanking(season, query, requestedPage)
+            if (requestedPage > 1 && query.isBlank() && players.isNotEmpty() && result.players.isNotEmpty()) {
+                check(result.players.first().position == players.last().position + 1) { "Нарушена последовательность рейтинга. Обновите список." }
+            }
             players = if (page == 1) result.players else (players + result.players).distinctBy { it.accountId.ifEmpty { it.name } }
             lastPage = result.lastPage
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (e: Exception) { error = e.message ?: "Ошибка загрузки" }
-        finally { loading = false }
+        loading = false
     }
     val filtered = players.filter { selectedRank == "Все ранги" || it.rank.startsWith(selectedRank) }
 
@@ -152,15 +155,15 @@ fun TrackerApp() {
                 )
                 "Игроки" -> PlayerSearchScreen(
                     modifier = Modifier.padding(padding),
-                    query = query, onQuery = { query = it; page = 1 },
-                    onChoose = { profile = it }, players = players, loading = loading, error = error, onMore = { if (!loading && error.isEmpty() && page < lastPage) page++ }
+                    query = query, onQuery = { query = it; page = 1; loading = true },
+                    onChoose = { profile = it }, players = players, loading = loading, error = error, onMore = { if (!loading && error.isEmpty() && page < lastPage) { loading = true; page++ } }
                 )
                 else -> RankingScreen(
                     modifier = Modifier.padding(padding),
-                    query = query, onQuery = { query = it; page = 1 },
+                    query = query, onQuery = { query = it; page = 1; loading = true },
                     selectedRank = selectedRank, onRank = { selectedRank = it },
-                    players = filtered, season = season, onSeason = { season = it; page = 1 },
-                    page = page, lastPage = lastPage, onPage = { page = it }, loading = loading, error = error, onRetry = { retry++ }, onChoose = { profile = it }
+                    players = filtered, season = season, onSeason = { season = it; page = 1; loading = true },
+                    page = page, lastPage = lastPage, onPage = { if (!loading && error.isEmpty() && it == page + 1 && it <= lastPage) { loading = true; page = it } }, loading = loading, error = error, onRetry = { if (!loading) { loading = true; page = 1; retry++ } }, onChoose = { profile = it }
                 )
             }
         }
