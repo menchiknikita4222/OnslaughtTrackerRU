@@ -1,6 +1,7 @@
 package ru.onslaughttracker
 
 import android.os.Bundle
+import androidx.compose.ui.platform.LocalContext
 import android.net.Uri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -37,16 +38,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-private val Bg = Color(0xFF171416)
-private val Panel = Color(0xFF241E21)
-private val Panel2 = Color(0xFF30262A)
-private val Ruby = Color(0xFFA51F32)
-private val RubyBright = Color(0xFFC52B40)
-private val Gold = Color(0xFFD1AD61)
-private val Silver = Color(0xFFC0C5CC)
-private val Muted = Color(0xFF9B9296)
-private val White = Color(0xFFF2ECE8)
-private val Green = Color(0xFF72C58B)
+private val Bg: Color @Composable get() = if (LocalLight.current) Color(0xFFF0F7FF) else Color(0xFF171416)
+private val Panel: Color @Composable get() = if (LocalLight.current) Color(0xFFFFFFFF) else Color(0xFF241E21)
+private val Panel2: Color @Composable get() = if (LocalLight.current) Color(0xFFD8E8F7) else Color(0xFF30262A)
+private val Ruby: Color @Composable get() = if (LocalLight.current) Color(0xFFB8DDF8) else Color(0xFFA51F32)
+private val RubyBright: Color @Composable get() = if (LocalLight.current) Color(0xFF2169B0) else Color(0xFFC52B40)
+private val Gold: Color @Composable get() = if (LocalLight.current) Color(0xFF175A91) else Color(0xFFD1AD61)
+private val Silver: Color @Composable get() = if (LocalLight.current) Color(0xFF355B78) else Color(0xFFC0C5CC)
+private val Muted: Color @Composable get() = if (LocalLight.current) Color(0xFF526A80) else Color(0xFF9B9296)
+private val White: Color @Composable get() = if (LocalLight.current) Color(0xFF142E45) else Color(0xFFF2ECE8)
+private val Green: Color @Composable get() = if (LocalLight.current) Color(0xFF237A48) else Color(0xFF72C58B)
+
+private val LocalLight = compositionLocalOf { false }
+private val LocalSettings = compositionLocalOf<() -> Unit> { {} }
 
 data class Player(val name: String, val clan: String, val battles: Int, val points: Int, val delta: Int?, val position: Int = 0, val rank: String = "", val accountId: String = "")
 data class SeasonStat(val season: String, val place: Int, val points: Int, val battles: Int, val peakPlace: Int)
@@ -88,7 +92,10 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun TrackerApp() {
     var query by remember { mutableStateOf("") }
-    var selectedTab by remember { mutableStateOf("Рейтинг") }
+    var selectedTab by remember { mutableStateOf("Главная") }
+    val prefs = LocalContext.current.getSharedPreferences("settings", 0)
+    var light by remember { mutableStateOf(prefs.getBoolean("light", false)) }
+    var settings by remember { mutableStateOf(false) }
     var selectedRank by remember { mutableStateOf("Все ранги") }
     var selectedPlayer by remember { mutableStateOf("") }
     var compareFrom by remember { mutableStateOf("2") }
@@ -121,15 +128,22 @@ fun TrackerApp() {
     }
     val filtered = players.filter { selectedRank == "Все ранги" || it.rank.startsWith(selectedRank) }
 
-    MaterialTheme(colorScheme = darkColorScheme(
+    CompositionLocalProvider(LocalLight provides light, LocalSettings provides { settings = true }) {
+    MaterialTheme(colorScheme = if (light) lightColorScheme(primary = RubyBright, secondary = Gold, background = Bg, surface = Panel, onBackground = White, onSurface = White) else darkColorScheme(
         primary = RubyBright, secondary = Gold, background = Bg, surface = Panel,
         onBackground = White, onSurface = White
     )) {
+        if (settings) AlertDialog(onDismissRequest = { settings = false }, title = { Text("Настройки") }, text = { Column {
+            listOf(false, true).forEach { value -> Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { light = value; prefs.edit().putBoolean("light", value).apply() }) {
+                RadioButton(selected = light == value, onClick = { light = value; prefs.edit().putBoolean("light", value).apply() })
+                Text(if (value) "Светлая • бело-голубая" else "Тёмная • графит и рубин")
+            } }
+        } }, confirmButton = { TextButton(onClick = { settings = false }) { Text("Готово") } })
         profile?.let { p -> AlertDialog(onDismissRequest = { profile = null }, title = { Text(p.name) }, text = { Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())) { Text(seasonNames[season].orEmpty()); Text("Клан: ${p.clan.ifEmpty { "—" }}"); Text("Ранг: ${p.rank}"); Text("Место: ${p.position}"); Text("Очки: ${p.points}"); Text("Бои: ${p.battles}"); Text("За день: ${p.delta ?: "Нет данных"}"); PlayerHistory(p.accountId, season) } }, confirmButton = { TextButton(onClick = { selectedPlayer = p.name; profile = null; selectedTab = "Сезоны" }) { Text("Сравнить сезоны") } }, dismissButton = { TextButton(onClick = { profile = null }) { Text("Закрыть") } }) }
         Scaffold(
             containerColor = Bg,
             bottomBar = {
-                NavigationBar(containerColor = Color(0xFF201A1D), contentColor = Silver) {
+                NavigationBar(containerColor = Panel, contentColor = Silver) {
                     listOf("Главная", "Рейтинг", "Сезоны", "Игроки").forEach { tab ->
                         NavigationBarItem(
                             selected = selectedTab == tab,
@@ -154,6 +168,10 @@ fun TrackerApp() {
             }
         ) { padding ->
             when (selectedTab) {
+                "Главная" -> LazyColumn(Modifier.fillMaxSize().padding(padding)) {
+                    item { Header() }
+                    item { SeasonOverview("4") }
+                }
                 "Сезоны" -> SeasonScreen(
                     modifier = Modifier.padding(padding),
                     player = selectedPlayer,
@@ -178,6 +196,8 @@ fun TrackerApp() {
     }
 }
 
+}
+
 @Composable
 private fun Header(subtitle: String = "TRACKER  •  RU") {
     Column(Modifier.fillMaxWidth().background(Ruby).padding(horizontal = 18.dp, vertical = 18.dp)) {
@@ -193,7 +213,7 @@ private fun Header(subtitle: String = "TRACKER  •  RU") {
                 Text(subtitle, color = Silver, fontSize = 9.sp, letterSpacing = 2.sp, fontWeight = FontWeight.Bold)
             }
             Spacer(Modifier.weight(1f))
-            Icon(Icons.Default.Tune, "Настройки", tint = Silver)
+            IconButton(onClick = LocalSettings.current) { Icon(Icons.Default.Tune, "Настройки", tint = Silver) }
         }
     }
 }
@@ -323,6 +343,7 @@ private fun SeasonScreen(
     }
     LazyColumn(Modifier.fillMaxSize().then(modifier), contentPadding = PaddingValues(bottom = 24.dp)) {
         item { Header("SEASON ARCHIVE  •  RU") }
+        item { var overviewSeason by remember { mutableStateOf("2") }; Column(Modifier.padding(16.dp)) { SeasonPicker("Сводка сезона", overviewSeason) { overviewSeason = it } }; SeasonOverview(overviewSeason) }
         item { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Сравнение сезонов", color = Gold, fontSize = 24.sp)
             SearchField(player, onPlayerChange)
@@ -484,6 +505,7 @@ private fun PlayerHistory(id: String, season: String) {
         fun slice(values: List<HistoryPoint>) = if (period == 0) values else values.takeLast(period)
         val d = data!!
         HistoryChart("Очки рейтинга", slice(d.points), Gold)
+        HistoryChart("Изменение очков за день", slice(d.points.zipWithNext { a,b -> HistoryPoint(b.date,b.value-a.value) }), RubyBright)
         TextButton(onClick = { daily = !daily }) { Text(if (daily) "Бои за день • переключить" else "Всего боёв • переключить") }
         val battles = if (daily) d.battles.zipWithNext { a, b -> HistoryPoint(b.date, b.value - a.value) } else d.battles
         HistoryChart(if (daily) "Бои за день" else "Всего боёв", slice(battles), Green)
@@ -500,21 +522,94 @@ private fun HistoryChart(title: String, values: List<HistoryPoint>, color: Color
     Text("${point.date}: ${point.value}", color = color)
     val low = values.minOf { it.value }
     val high = values.maxOf { it.value }
-    Text("Макс. $high", fontSize = 10.sp, color = Muted)
-    Canvas(Modifier.fillMaxWidth().height(100.dp).pointerInput(values) {
+    Text(if (title.contains("бо", true)) "Ось Y: бои" else "Ось Y: очки", fontSize = 11.sp, color = Muted)
+    val gridColor = Muted.copy(alpha = .35f)
+    Row { Column(Modifier.height(140.dp).width(43.dp), verticalArrangement = Arrangement.SpaceBetween) { (0..4).forEach { i -> Text((high - (high-low)*i/4).toString(), fontSize = 10.sp, color = Muted) } }
+    Canvas(Modifier.weight(1f).height(140.dp).pointerInput(values) {
         detectTapGestures { p -> selected = (p.x / size.width.coerceAtLeast(1) * values.lastIndex).roundToInt().coerceIn(0, values.lastIndex) }
     }) {
         fun xy(i: Int): Offset = Offset(
             if (values.size == 1) size.width / 2 else size.width * i / values.lastIndex,
             size.height - 5f - (size.height - 10f) * (values[i].value - low) / (high - low).coerceAtLeast(1)
         )
+        for (i in 0..4) { val y = 5f + (size.height-10f)*i/4; drawLine(gridColor, Offset(0f,y), Offset(size.width,y)) }
         for (i in 1..values.lastIndex) drawLine(color, xy(i - 1), xy(i), strokeWidth = 3f)
         drawCircle(color, radius = 5f, center = xy(selected))
     }
-    Text("Мин. $low", fontSize = 10.sp, color = Muted)
+    }
+    Text("Ось X: даты • ${values.size} наблюдений", fontSize = 10.sp, color = Muted)
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Text(values.first().date, fontSize = 10.sp, color = Muted)
         Text(values.last().date, fontSize = 10.sp, color = Muted)
     }
     Spacer(Modifier.height(8.dp))
+}
+
+private data class OverviewRank(val name: String, val count: Int?, val threshold: String?)
+private data class OverviewData(val ranks: List<OverviewRank>, val records: Map<String,List<String>>)
+private suspend fun fetchOverview(season: String): OverviewData = withContext(Dispatchers.IO) {
+    val doc = Jsoup.connect("https://thisboost.com/dashboard/stats/onslaught").data("season_id",season).timeout(15000).get()
+    check(doc.selectFirst("form[data-leaderboard-search-form]") != null) { "Не удалось получить сводку" }
+    val ranks = doc.select("[data-onslaught-category-link]").mapNotNull { el ->
+        val range = el.selectFirst("span")?.text() ?: return@mapNotNull null
+        val parts = range.split('–','-').map { it.filter(Char::isDigit).toIntOrNull() }
+        val name = el.ownText().trim()
+        val count = if (parts.size == 2 && parts[0] != null && parts[1] != null) parts[1]!! - parts[0]!! + 1 else null
+        val threshold = if (name.startsWith("Легенда ")) doc.selectFirst("[data-overview-chart-division=${name.last()}] .clan-mobile-chart-readout strong")?.text() else null
+        OverviewRank(name,count,threshold)
+    }
+    val records = doc.select("[data-overview-record-set]").associate { set ->
+        set.attr("data-overview-record-set") to set.select("[data-overview-record-card]").map { card ->
+            listOf(card.selectFirst(".stats-summary-label")?.text(),card.selectFirst(".stats-summary-value")?.text(),card.selectFirst(".onslaught-overview-record-player")?.text(),card.selectFirst("time")?.attr("datetime")).filterNotNull().joinToString(" • ")
+        }
+    }
+    OverviewData(ranks,records)
+}
+@Composable
+private fun SeasonOverview(season: String) {
+    var data by remember(season) { mutableStateOf<OverviewData?>(null) }
+    var error by remember(season) { mutableStateOf("") }
+    var retry by remember(season) { mutableStateOf(0) }
+    var period by remember(season) { mutableStateOf("season") }
+    var day by remember(season) { mutableStateOf("") }
+    var expanded by remember { mutableStateOf(false) }
+    LaunchedEffect(season,retry) {
+        error = ""
+        try { data = fetchOverview(season); day = data!!.records.keys.filter { it != "season" }.maxOrNull().orEmpty() }
+        catch(e: kotlinx.coroutines.CancellationException) { throw e }
+        catch(e: Exception) { error = e.message ?: "Ошибка загрузки" }
+    }
+    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(seasonNames[season].orEmpty(), fontSize = 25.sp, fontWeight = FontWeight.Bold, color = Gold)
+        if (error.isNotEmpty()) { Text(error); Button(onClick = { retry++ }) { Text("Повторить") } }
+        else if (data == null) CircularProgressIndicator()
+        else {
+            val d = data!!
+            Text("Игроков в таблице: " + (if (d.ranks.isNotEmpty() && d.ranks.all { it.count != null }) d.ranks.sumOf { it.count!! }.toString() else "Нет данных"))
+            Text("Ранги • игроки • планка очков", fontWeight = FontWeight.Bold)
+            val names = listOf("Легенда","Чемпион","Золото","Серебро","Бронза","Железо").flatMap { rank -> listOf("A","B","C","D","E").map { "$rank $it" } }
+            val shown = (d.ranks.map { it.name } + names).distinct()
+            shown.forEach { name ->
+                val r = d.ranks.firstOrNull { it.name == name }
+                Row(Modifier.fillMaxWidth().background(Panel,RoundedCornerShape(8.dp)).padding(8.dp)) {
+                    Text(name, Modifier.weight(1f), color = White)
+                    Text(r?.count?.toString() ?: "—", Modifier.weight(.6f), color = White)
+                    Text(r?.threshold ?: "—", Modifier.weight(.6f), color = Gold)
+                }
+            }
+            Text("— : нет данных в ThisBoost", color = Muted)
+            Text("Рекорды отдельных дней", fontWeight = FontWeight.Bold, color = Gold)
+            Row { TextButton(onClick = { period = "season" }) { Text("За сезон") }; TextButton(onClick = { period = "day" }) { Text("За день") } }
+            if (period == "day") Box {
+                TextButton(onClick = { expanded = true }) { Text(day.ifEmpty { "Нет дат" }) }
+                DropdownMenu(expanded = expanded,onDismissRequest = { expanded = false }) {
+                    d.records.keys.filter { it != "season" }.sortedDescending().forEach { date -> DropdownMenuItem(text = { Text(date) },onClick = { day = date; expanded = false }) }
+                }
+            }
+            val records = d.records[if (period == "season") "season" else day].orEmpty()
+            if (records.isEmpty()) Text("Нет данных") else records.forEach { Text(it, color = White) }
+            Text("Источник: ThisBoost", color = Muted)
+            TextButton(onClick = { retry++ }) { Text("Обновить сводку") }
+        }
+    }
 }
