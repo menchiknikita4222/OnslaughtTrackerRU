@@ -9,6 +9,8 @@ import kotlinx.coroutines.withContext
 import org.jsoup.Jsoup
 import org.json.JSONObject
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.graphics.Path
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -50,16 +52,19 @@ private val White: Color @Composable get() = if (LocalLight.current) Color(0xFF1
 private val Green: Color @Composable get() = if (LocalLight.current) Color(0xFF237A48) else Color(0xFF72C58B)
 
 private val LocalLight = compositionLocalOf { false }
+private val LocalClan = compositionLocalOf<(String) -> Unit> { {} }
+private val LocalSort = compositionLocalOf { "position" }
+private val LocalSortChange = compositionLocalOf<(String) -> Unit> { {} }
 private val LocalSettings = compositionLocalOf<() -> Unit> { {} }
 
 data class Player(val name: String, val clan: String, val battles: Int, val points: Int, val delta: Int?, val position: Int = 0, val rank: String = "", val accountId: String = "")
 data class SeasonStat(val season: String, val place: Int, val points: Int, val battles: Int, val peakPlace: Int)
 
 private data class RankingPage(val players: List<Player>, val lastPage: Int)
-private suspend fun fetchRanking(season: String, query: String, page: Int): RankingPage = withContext(Dispatchers.IO) {
+private suspend fun fetchRanking(season: String, query: String, page: Int, sort: String = "position", searchIn: String = "all"): RankingPage = withContext(Dispatchers.IO) {
     val url = Uri.parse("https://thisboost.com/dashboard/stats/onslaught").buildUpon()
         .appendQueryParameter("season_id", season).appendQueryParameter("q", query)
-        .appendQueryParameter("search_in", "all").appendQueryParameter("page", page.toString()).build()
+        .appendQueryParameter("search_in", searchIn).appendQueryParameter("sort", sort).appendQueryParameter("direction", if (sort == "position") "asc" else "desc").appendQueryParameter("page", page.toString()).build()
     val doc = Jsoup.connect(url.toString()).userAgent("OnslaughtTrackerRU/0.3").timeout(15000).get()
     fun number(value: String) = value.filter { it.isDigit() }.toIntOrNull()
     val rows = doc.select("tr[data-leaderboard-player-row]")
@@ -92,6 +97,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun TrackerApp() {
     var query by remember { mutableStateOf("") }
+    var sort by remember { mutableStateOf("position") }
+    var searchIn by remember { mutableStateOf("all") }
     var selectedTab by remember { mutableStateOf("Главная") }
     val prefs = LocalContext.current.getSharedPreferences("settings", 0)
     var light by remember { mutableStateOf(prefs.getBoolean("light", false)) }
@@ -109,15 +116,15 @@ fun TrackerApp() {
     var error by remember { mutableStateOf("") }
     var retry by remember { mutableIntStateOf(0) }
     var profile by remember { mutableStateOf<Player?>(null) }
-    LaunchedEffect(season, query, page, retry) {
+    LaunchedEffect(season, query, page, retry, sort, searchIn) {
         val requestedPage = page
         loading = true
         error = ""
         if (page == 1) players = emptyList()
         delay(700)
         try {
-            val result = fetchRanking(season, query, requestedPage)
-            if (requestedPage > 1 && query.isBlank() && players.isNotEmpty() && result.players.isNotEmpty()) {
+            val result = fetchRanking(season, query, requestedPage, sort, searchIn)
+            if (requestedPage > 1 && sort == "position" && query.isBlank() && players.isNotEmpty() && result.players.isNotEmpty()) {
                 check(result.players.first().position == players.last().position + 1) { "Нарушена последовательность рейтинга. Обновите список." }
             }
             players = if (page == 1) result.players else (players + result.players).distinctBy { it.accountId.ifEmpty { it.name } }
@@ -128,7 +135,7 @@ fun TrackerApp() {
     }
     val filtered = players.filter { selectedRank == "Все ранги" || it.rank.startsWith(selectedRank) }
 
-    CompositionLocalProvider(LocalLight provides light, LocalSettings provides { settings = true }) {
+    CompositionLocalProvider(LocalLight provides light, LocalSettings provides { settings = true }, LocalSort provides sort, LocalSortChange provides { value -> sort = value; page = 1; loading = true }, LocalClan provides { clan -> searchIn = "clan"; query = clan.trim('[', ']'); page = 1; selectedRank = "Все ранги"; selectedTab = "Игроки"; retry++; loading = true }) {
     MaterialTheme(colorScheme = if (light) lightColorScheme(primary = RubyBright, secondary = Gold, background = Bg, surface = Panel, onBackground = White, onSurface = White) else darkColorScheme(
         primary = RubyBright, secondary = Gold, background = Bg, surface = Panel,
         onBackground = White, onSurface = White
@@ -181,12 +188,12 @@ fun TrackerApp() {
                 )
                 "Игроки" -> PlayerSearchScreen(
                     modifier = Modifier.padding(padding),
-                    query = query, onQuery = { query = it; page = 1; loading = true },
+                    query = query, onQuery = { query = it; searchIn = "all"; page = 1; loading = true },
                     onChoose = { profile = it }, players = players, loading = loading, error = error, onMore = { if (!loading && error.isEmpty() && page < lastPage) { loading = true; page++ } }
                 )
                 else -> RankingScreen(
                     modifier = Modifier.padding(padding),
-                    query = query, onQuery = { query = it; page = 1; loading = true },
+                    query = query, onQuery = { query = it; searchIn = "all"; page = 1; loading = true },
                     selectedRank = selectedRank, onRank = { selectedRank = it },
                     players = filtered, season = season, onSeason = { season = it; page = 1; loading = true },
                     page = page, lastPage = lastPage, onPage = { if (!loading && error.isEmpty() && it == page + 1 && it <= lastPage) { loading = true; page = it } }, loading = loading, error = error, onRetry = { if (!loading) { loading = true; page = 1; retry++ } }, onChoose = { profile = it }
@@ -206,7 +213,7 @@ private fun Header(subtitle: String = "TRACKER  •  RU") {
                 Modifier.size(38.dp).background(Color(0xFF711827), RoundedCornerShape(10.dp))
                     .border(1.dp, Gold.copy(alpha = .65f), RoundedCornerShape(10.dp)),
                 contentAlignment = Alignment.Center
-            ) { Icon(Icons.Default.MilitaryTech, null, tint = Gold, modifier = Modifier.size(23.dp)) }
+            ) { PantheonMark() }
             Spacer(Modifier.width(11.dp))
             Column {
                 Text("ONSLAUGHT", color = White, fontSize = 19.sp, fontWeight = FontWeight.Black, letterSpacing = 1.4.sp)
@@ -243,6 +250,7 @@ private fun RankingScreen(
                 }
                 Spacer(Modifier.height(14.dp))
                 Text("Источник: ThisBoost", color = Muted)
+            Text("Сделано: AmadeusMozart", color = Muted, fontSize = 11.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     SeasonPicker("Сезон", season, onSeason)
                 }
@@ -260,6 +268,11 @@ private fun RankingScreen(
                             )
                         )
                     }
+                }
+                val changeSort = LocalSortChange.current
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = LocalSort.current == "position", onClick = { changeSort("position") }, label = { Text("По очкам") })
+                    FilterChip(selected = LocalSort.current == "battles", onClick = { changeSort("battles") }, label = { Text("По боям") })
                 }
                 Spacer(Modifier.height(14.dp))
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -354,6 +367,7 @@ private fun SeasonScreen(
             ComparisonCard("ОЧКИ", old?.points?.toString() ?: "—", current?.points?.toString() ?: "—")
             ComparisonCard("БОИ", old?.battles?.toString() ?: "—", current?.battles?.toString() ?: "—")
             Text("Источник: ThisBoost", color = Muted)
+            Text("Сделано: AmadeusMozart", color = Muted, fontSize = 11.sp)
         } }
     }
 }
@@ -432,8 +446,8 @@ private fun PlayerRow(position: Int, player: Player, onClick: () -> Unit) {
     val medal = when (position) { 1 -> Gold; 2 -> Silver; 3 -> Color(0xFFB77A55); else -> Muted }
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
-            .background(Panel, RoundedCornerShape(12.dp))
-            .border(1.dp, Color(0xFF392D32), RoundedCornerShape(12.dp)).clickable(onClick = onClick)
+            .background(if (position in 1..10) Panel2 else Panel, RoundedCornerShape(12.dp))
+            .border(1.dp, if (position in 1..10) Gold.copy(alpha = .55f) else Panel2, RoundedCornerShape(12.dp)).clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -442,7 +456,8 @@ private fun PlayerRow(position: Int, player: Player, onClick: () -> Unit) {
         Column(Modifier.weight(1f)) {
             Text(player.name, color = White, fontSize = 12.sp, fontWeight = FontWeight.Bold,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("[${player.clan}]", color = Muted, fontSize = 10.sp)
+            val clanClick = LocalClan.current
+            if (player.clan.isNotBlank()) Text("[${player.clan.trim('[', ']')}]", color = Gold, fontSize = 10.sp, modifier = Modifier.clickable { clanClick(player.clan) })
         }
         Text(player.battles.toString(), color = Silver, fontSize = 11.sp, modifier = Modifier.width(42.dp))
         Column(Modifier.width(62.dp), horizontalAlignment = Alignment.End) {
@@ -525,7 +540,8 @@ private fun HistoryChart(title: String, values: List<HistoryPoint>, color: Color
     Text(if (title.contains("бо", true)) "Ось Y: бои" else "Ось Y: очки", fontSize = 11.sp, color = Muted)
     val gridColor = Muted.copy(alpha = .35f)
     Row { Column(Modifier.height(140.dp).width(43.dp), verticalArrangement = Arrangement.SpaceBetween) { (0..4).forEach { i -> Text((high - (high-low)*i/4).toString(), fontSize = 10.sp, color = Muted) } }
-    Canvas(Modifier.weight(1f).height(140.dp).pointerInput(values) {
+    Column(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
+    Canvas(Modifier.width((values.size.coerceAtLeast(2)*38).dp).height(140.dp).pointerInput(values) {
         detectTapGestures { p -> selected = (p.x / size.width.coerceAtLeast(1) * values.lastIndex).roundToInt().coerceIn(0, values.lastIndex) }
     }) {
         fun xy(i: Int): Offset = Offset(
@@ -533,15 +549,14 @@ private fun HistoryChart(title: String, values: List<HistoryPoint>, color: Color
             size.height - 5f - (size.height - 10f) * (values[i].value - low) / (high - low).coerceAtLeast(1)
         )
         for (i in 0..4) { val y = 5f + (size.height-10f)*i/4; drawLine(gridColor, Offset(0f,y), Offset(size.width,y)) }
+        for (i in values.indices) { val x = xy(i).x; drawLine(gridColor, Offset(x,0f), Offset(x,size.height)) }
         for (i in 1..values.lastIndex) drawLine(color, xy(i - 1), xy(i), strokeWidth = 3f)
         drawCircle(color, radius = 5f, center = xy(selected))
     }
+    Row(Modifier.width((values.size.coerceAtLeast(2)*38).dp), horizontalArrangement = Arrangement.SpaceBetween) { values.forEach { Text(it.date, fontSize = 9.sp, color = Muted) } }
     }
-    Text("Ось X: даты • ${values.size} наблюдений", fontSize = 10.sp, color = Muted)
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(values.first().date, fontSize = 10.sp, color = Muted)
-        Text(values.last().date, fontSize = 10.sp, color = Muted)
     }
+    Text("Ось X: даты • ${values.size} наблюдений • листайте график", fontSize = 10.sp, color = Muted)
     Spacer(Modifier.height(8.dp))
 }
 
@@ -587,14 +602,13 @@ private fun SeasonOverview(season: String) {
             val d = data!!
             Text("Игроков в таблице: " + (if (d.ranks.isNotEmpty() && d.ranks.all { it.count != null }) d.ranks.sumOf { it.count!! }.toString() else "Нет данных"))
             Text("Ранги • игроки • планка очков", fontWeight = FontWeight.Bold)
-            val names = listOf("Легенда","Чемпион","Золото","Серебро","Бронза","Железо").flatMap { rank -> listOf("A","B","C","D","E").map { "$rank $it" } }
-            val shown = (d.ranks.map { it.name } + names).distinct()
+            val shown = listOf("Легенда","Чемпион").flatMap { rank -> listOf("A","B","C").map { "$rank $it" } }
             shown.forEach { name ->
                 val r = d.ranks.firstOrNull { it.name == name }
                 Row(Modifier.fillMaxWidth().background(Panel,RoundedCornerShape(8.dp)).padding(8.dp)) {
                     Text(name, Modifier.weight(1f), color = White)
                     Text(r?.count?.toString() ?: "—", Modifier.weight(.6f), color = White)
-                    Text(r?.threshold ?: "—", Modifier.weight(.6f), color = Gold)
+                    Text(when(name) { "Чемпион A" -> "3 450"; "Чемпион B" -> "3 050"; "Чемпион C" -> "2 650"; else -> r?.threshold ?: "—" }, Modifier.weight(.6f), color = Gold)
                 }
             }
             Text("— : нет данных в ThisBoost", color = Muted)
@@ -607,9 +621,33 @@ private fun SeasonOverview(season: String) {
                 }
             }
             val records = d.records[if (period == "season") "season" else day].orEmpty()
-            if (records.isEmpty()) Text("Нет данных") else records.forEach { Text(it, color = White) }
+            if (records.isEmpty()) Text("Нет данных") else records.chunked(2).forEach { pair -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) { pair.forEach { record -> RecordTile(record, Modifier.weight(1f)) }; if (pair.size == 1) Spacer(Modifier.weight(1f)) } }
             Text("Источник: ThisBoost", color = Muted)
+            Text("Сделано: AmadeusMozart", color = Muted, fontSize = 11.sp)
             TextButton(onClick = { retry++ }) { Text("Обновить сводку") }
         }
+    }
+}
+
+@Composable
+private fun PantheonMark() {
+    val tint = Gold
+    Canvas(Modifier.size(28.dp)) {
+        listOf(.24f,.5f,.76f).forEachIndexed { i, x ->
+            val h = if (i == 1) .48f else .30f
+            val p = Path().apply { moveTo(size.width*x,size.height*(.5f-h)); lineTo(size.width*(x+.12f),size.height*.5f); lineTo(size.width*x,size.height*(.5f+h)); lineTo(size.width*(x-.12f),size.height*.5f); close() }
+            drawPath(p,tint)
+        }
+    }
+}
+@Composable
+private fun RecordTile(record: String, modifier: Modifier) {
+    val parts = record.split(" • ")
+    val label = parts.firstOrNull().orEmpty()
+    val accent = when { label.contains("пад",true) -> Color(0xFFD94A60); label.contains("прир",true) || label.contains("взл",true) -> Green; label.contains("бо",true) -> Color(0xFF438DD0); else -> Gold }
+    Column(modifier.background(Panel2,RoundedCornerShape(12.dp)).border(1.dp,accent.copy(alpha=.65f),RoundedCornerShape(12.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Text(label, color = White, fontSize = 12.sp)
+        Text(parts.getOrNull(1) ?: "Нет данных", color = accent, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+        parts.drop(2).forEach { Text(it,color = Muted,fontSize = 11.sp) }
     }
 }
