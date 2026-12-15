@@ -30,6 +30,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,6 +53,8 @@ private val White: Color @Composable get() = if (LocalLight.current) Color(0xFF1
 private val Green: Color @Composable get() = if (LocalLight.current) Color(0xFF237A48) else Color(0xFF72C58B)
 
 private val LocalLight = compositionLocalOf { false }
+private val LocalClanFilter = compositionLocalOf { "" }
+private val LocalArchive = compositionLocalOf { false }
 private val LocalClan = compositionLocalOf<(String) -> Unit> { {} }
 private val LocalSort = compositionLocalOf { "position" }
 private val LocalSortChange = compositionLocalOf<(String) -> Unit> { {} }
@@ -99,6 +102,8 @@ fun TrackerApp() {
     var query by remember { mutableStateOf("") }
     var sort by remember { mutableStateOf("position") }
     var searchIn by remember { mutableStateOf("all") }
+    var clanFilter by remember { mutableStateOf("") }
+    var archiveSeason by remember { mutableStateOf("2") }
     var selectedTab by remember { mutableStateOf("Главная") }
     val prefs = LocalContext.current.getSharedPreferences("settings", 0)
     var light by remember { mutableStateOf(prefs.getBoolean("light", false)) }
@@ -133,9 +138,9 @@ fun TrackerApp() {
         catch (e: Exception) { error = e.message ?: "Ошибка загрузки" }
         loading = false
     }
-    val filtered = players.filter { selectedRank == "Все ранги" || it.rank.startsWith(selectedRank) }
+    val filtered = players.filter { (selectedRank == "Все ранги" || it.rank.startsWith(selectedRank)) && (clanFilter.isEmpty() || it.clan.equals(clanFilter,true)) }
 
-    CompositionLocalProvider(LocalLight provides light, LocalSettings provides { settings = true }, LocalSort provides sort, LocalSortChange provides { value -> sort = value; page = 1; loading = true }, LocalClan provides { clan -> searchIn = "clan"; query = clan.trim('[', ']'); page = 1; selectedRank = "Все ранги"; selectedTab = "Игроки"; retry++; loading = true }) {
+    CompositionLocalProvider(LocalLight provides light, LocalClanFilter provides clanFilter, LocalArchive provides (selectedTab == "Сезоны"), LocalSettings provides { settings = true }, LocalSort provides sort, LocalSortChange provides { value -> sort = value; page = 1; loading = true }, LocalClan provides { clan -> searchIn = "clan"; clanFilter = clan.trim('[', ']'); query = clanFilter; page = 1; selectedRank = "Все ранги"; if (selectedTab != "Сезоны") selectedTab = "Рейтинг"; retry++; loading = true }) {
     MaterialTheme(colorScheme = if (light) lightColorScheme(primary = RubyBright, secondary = Gold, background = Bg, surface = Panel, onBackground = White, onSurface = White) else darkColorScheme(
         primary = RubyBright, secondary = Gold, background = Bg, surface = Panel,
         onBackground = White, onSurface = White
@@ -146,7 +151,7 @@ fun TrackerApp() {
                 Text(if (value) "Светлая • бело-голубая" else "Тёмная • графит и рубин")
             } }
         } }, confirmButton = { TextButton(onClick = { settings = false }) { Text("Готово") } })
-        profile?.let { p -> AlertDialog(onDismissRequest = { profile = null }, title = { Text(p.name) }, text = { Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())) { Text(seasonNames[season].orEmpty()); Text("Клан: ${p.clan.ifEmpty { "—" }}"); Text("Ранг: ${p.rank}"); Text("Место: ${p.position}"); Text("Очки: ${p.points}"); Text("Бои: ${p.battles}"); Text("За день: ${p.delta ?: "Нет данных"}"); PlayerHistory(p.accountId, season) } }, confirmButton = { TextButton(onClick = { selectedPlayer = p.name; profile = null; selectedTab = "Сезоны" }) { Text("Сравнить сезоны") } }, dismissButton = { TextButton(onClick = { profile = null }) { Text("Закрыть") } }) }
+        profile?.let { p -> AlertDialog(onDismissRequest = { profile = null }, title = { Text(p.name) }, text = { Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())) { Text(seasonNames[season].orEmpty()); Text("Клан: ${p.clan.ifEmpty { "—" }}"); Text("Ранг: ${p.rank}"); Text("Место: ${p.position}"); Text("Очки: ${p.points}"); Text("Бои: ${p.battles}"); Text("За день: ${p.delta ?: "Нет данных"}"); PlayerHistory(p.accountId, season) } }, confirmButton = { TextButton(onClick = { profile = null }) { Text("Закрыть") } }) }
         Scaffold(
             containerColor = Bg,
             bottomBar = {
@@ -154,7 +159,7 @@ fun TrackerApp() {
                     listOf("Главная", "Рейтинг", "Сезоны", "Игроки").forEach { tab ->
                         NavigationBarItem(
                             selected = selectedTab == tab,
-                            onClick = { selectedTab = tab },
+                            onClick = { if (selectedTab != tab) { selectedTab = tab; clanFilter = ""; query = ""; searchIn = "all"; page = 1; season = if (tab == "Сезоны") archiveSeason else "4"; retry++; loading = true } },
                             icon = {
                                 Icon(when (tab) {
                                     "Главная" -> Icons.Default.Home
@@ -179,13 +184,6 @@ fun TrackerApp() {
                     item { Header() }
                     item { SeasonOverview("4") }
                 }
-                "Сезоны" -> SeasonScreen(
-                    modifier = Modifier.padding(padding),
-                    player = selectedPlayer,
-                    onPlayerChange = { selectedPlayer = it },
-                    from = compareFrom, onFromChange = { compareFrom = it },
-                    to = compareTo, onToChange = { compareTo = it }
-                )
                 "Игроки" -> PlayerSearchScreen(
                     modifier = Modifier.padding(padding),
                     query = query, onQuery = { query = it; searchIn = "all"; page = 1; loading = true },
@@ -193,9 +191,9 @@ fun TrackerApp() {
                 )
                 else -> RankingScreen(
                     modifier = Modifier.padding(padding),
-                    query = query, onQuery = { query = it; searchIn = "all"; page = 1; loading = true },
+                    query = query, onQuery = { query = it; clanFilter = ""; searchIn = "all"; page = 1; loading = true },
                     selectedRank = selectedRank, onRank = { selectedRank = it },
-                    players = filtered, season = season, onSeason = { season = it; page = 1; loading = true },
+                    players = filtered, season = season, onSeason = { season = it; if (selectedTab == "Сезоны") archiveSeason = it; page = 1; loading = true },
                     page = page, lastPage = lastPage, onPage = { if (!loading && error.isEmpty() && it == page + 1 && it <= lastPage) { loading = true; page = it } }, loading = loading, error = error, onRetry = { if (!loading) { loading = true; page = 1; retry++ } }, onChoose = { profile = it }
                 )
             }
@@ -210,7 +208,7 @@ private fun Header(subtitle: String = "TRACKER  •  RU") {
     Column(Modifier.fillMaxWidth().background(Ruby).padding(horizontal = 18.dp, vertical = 18.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
-                Modifier.size(38.dp).background(Color(0xFF711827), RoundedCornerShape(10.dp))
+                Modifier.size(38.dp).background(if (LocalLight.current) Color(0xFFD8E8F7) else Color(0xFF711827), RoundedCornerShape(10.dp))
                     .border(1.dp, Gold.copy(alpha = .65f), RoundedCornerShape(10.dp)),
                 contentAlignment = Alignment.Center
             ) { PantheonMark() }
@@ -225,6 +223,7 @@ private fun Header(subtitle: String = "TRACKER  •  RU") {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun RankingScreen(
     modifier: Modifier, query: String, onQuery: (String) -> Unit,
@@ -232,15 +231,19 @@ private fun RankingScreen(
     season: String, onSeason: (String) -> Unit, page: Int, lastPage: Int, onPage: (Int) -> Unit,
     loading: Boolean, error: String, onRetry: () -> Unit, onChoose: (Player) -> Unit
 ) {
-    LazyColumn(Modifier.fillMaxSize().then(modifier), contentPadding = PaddingValues(bottom = 20.dp)) {
+    val clan = LocalClanFilter.current
+    val archive = LocalArchive.current
+    PullToRefreshBox(isRefreshing = loading && page == 1, onRefresh = onRetry, modifier = Modifier.fillMaxSize().then(modifier)) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 20.dp)) {
         item { Header() }
+        if (archive) item { SeasonOverview(season) }
         item {
             Column(Modifier.padding(horizontal = 16.dp)) {
                 Spacer(Modifier.height(18.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("РЕЙТИНГ НАТИСКА", color = Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.4.sp)
-                        Text("Лидеры RU", color = White, fontSize = 25.sp, fontWeight = FontWeight.ExtraBold)
+                        Text(if (clan.isNotEmpty()) "Клан [$clan]" else "Лидеры RU", color = White, fontSize = 25.sp, fontWeight = FontWeight.ExtraBold)
                     }
                     Surface(color = Ruby.copy(alpha = .22f), shape = RoundedCornerShape(8.dp),
                         border = androidx.compose.foundation.BorderStroke(1.dp, Ruby)) {
@@ -255,7 +258,7 @@ private fun RankingScreen(
                     SeasonPicker("Сезон", season, onSeason)
                 }
                 Spacer(Modifier.height(18.dp))
-                SearchField(query, onQuery)
+                if (clan.isNotEmpty()) TextButton(onClick = { onQuery("") }) { Text("Сбросить фильтр клана") } else SearchField(query, onQuery)
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("Все ранги", "Легенда", "Чемпион").forEach { rank ->
@@ -303,6 +306,8 @@ private fun RankingScreen(
     }
 }
 
+}
+
 @Composable
 private fun PlayerSearchScreen(modifier: Modifier, query: String, onQuery: (String) -> Unit, onChoose: (Player) -> Unit, players: List<Player>, loading: Boolean, error: String, onMore: () -> Unit) {
     Column(Modifier.fillMaxSize().then(modifier)) {
@@ -330,45 +335,6 @@ private fun PlayerSearchScreen(modifier: Modifier, query: String, onQuery: (Stri
                 }
             }; item { if (!loading && error.isEmpty()) LaunchedEffect(players.size) { onMore() } } }
         }
-    }
-}
-
-@Composable
-private fun SeasonScreen(
-    modifier: Modifier, player: String, onPlayerChange: (String) -> Unit,
-    from: String, onFromChange: (String) -> Unit, to: String, onToChange: (String) -> Unit
-) {
-    var old by remember { mutableStateOf<Player?>(null) }
-    var current by remember { mutableStateOf<Player?>(null) }
-    var status by remember { mutableStateOf("") }
-    LaunchedEffect(player, from, to) {
-        old = null; current = null; status = ""
-        if (player.isNotBlank()) {
-            delay(700)
-            status = "Загрузка..."
-            try {
-                old = fetchRanking(from, player, 1).players.firstOrNull { it.name.equals(player, true) }
-                current = fetchRanking(to, player, 1).players.firstOrNull { it.name.equals(player, true) }
-                status = if (old == null || current == null) "Нет результата в одном из сезонов" else ""
-            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-            catch (e: Exception) { status = e.message ?: "Ошибка загрузки" }
-        }
-    }
-    LazyColumn(Modifier.fillMaxSize().then(modifier), contentPadding = PaddingValues(bottom = 24.dp)) {
-        item { Header("SEASON ARCHIVE  •  RU") }
-        item { var overviewSeason by remember { mutableStateOf("2") }; Column(Modifier.padding(16.dp)) { SeasonPicker("Сводка сезона", overviewSeason) { overviewSeason = it } }; SeasonOverview(overviewSeason) }
-        item { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Сравнение сезонов", color = Gold, fontSize = 24.sp)
-            SearchField(player, onPlayerChange)
-            SeasonPicker("Предыдущий сезон", from, onFromChange)
-            SeasonPicker("Сравнить с сезоном", to, onToChange)
-            if (status.isNotEmpty()) Text(status)
-            ComparisonCard("МЕСТО", old?.position?.toString() ?: "—", current?.position?.toString() ?: "—")
-            ComparisonCard("ОЧКИ", old?.points?.toString() ?: "—", current?.points?.toString() ?: "—")
-            ComparisonCard("БОИ", old?.battles?.toString() ?: "—", current?.battles?.toString() ?: "—")
-            Text("Источник: ThisBoost", color = Muted)
-            Text("Сделано: AmadeusMozart", color = Muted, fontSize = 11.sp)
-        } }
     }
 }
 
